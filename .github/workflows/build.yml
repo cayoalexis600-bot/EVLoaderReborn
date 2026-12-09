@@ -20,27 +20,29 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Preparar Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Preparar Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
 
       - name: Extraer proyecto
         run: |
           mkdir -p project
-          find . -maxdepth 1 -name '*.zip' -print -exec unzip -o {} -d project \;
+          unzip -o *.zip -d project
 
-      - name: Instalar herramientas Android
+      - name: Preparar Android SDK
         run: |
+          yes | sdkmanager --licenses || true
           sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
       - name: Compilar APK
         run: |
-          PROJECT_DIR=$(find project -type f -name settings.gradle -o -name settings.gradle.kts | head -n 1 | xargs dirname)
+          PROJECT_DIR=$(find project -type f \( -name settings.gradle -o -name settings.gradle.kts \) | head -n 1 | xargs dirname)
           if [ -z "$PROJECT_DIR" ]; then
-            echo "No se encontró el proyecto Android dentro del ZIP"
+            echo "No se encontró el proyecto Android"
             exit 1
           fi
           cd "$PROJECT_DIR"
-          gradle --version
           gradle assembleDebug
 
       - name: Guardar APK
