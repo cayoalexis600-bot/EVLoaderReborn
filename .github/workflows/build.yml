@@ -4,50 +4,119 @@ name: Build EV Loader APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Descargar repositorio
+      - name: Descargar proyecto
         uses: actions/checkout@v4
 
-      - name: Preparar Java
+      - name: Preparar Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Preparar Gradle
+      - name: Preparar Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-
-      - name: Extraer proyecto
-        run: |
-          mkdir -p project
-          unzip -o *.zip -d project
 
       - name: Preparar Android SDK
         uses: android-actions/setup-android@v4
 
       - name: Instalar paquetes Android
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Extraer proyecto
+        shell: bash
+        run: |
+          mkdir -p project
+          ZIP_FILE=$(find . -maxdepth 1 -name '*.zip' -print -quit)
+
+          if [ -z "$ZIP_FILE" ]; then
+            echo "No se encontró el ZIP del proyecto"
+            exit 1
+          fi
+
+          unzip -q "$ZIP_FILE" -d project
+
+          SETTINGS=$(find project -type f \( \
+            -name settings.gradle \
+            -o -name settings.gradle.kts \
+          \) -print -quit)
+
+          if [ -z "$SETTINGS" ]; then
+            echo "No se encontró settings.gradle"
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$SETTINGS")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Corregir compatibilidad Java y Kotlin
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          p = Path(os.environ["PROJECT_DIR"]) / "app" / "build.gradle"
+
+          if not p.exists():
+              raise SystemExit("No se encontró app/build.gradle")
+
+          s = p.read_text()
+
+          if "compileOptions" in s or "kotlinOptions" in s:
+              raise SystemExit(
+                  "El archivo ya contiene opciones JVM. "
+                  "Se necesita revisar su configuración antes de modificarla."
+              )
+
+          match = re.search(r'(?m)^android\s*\{', s)
+          if not match:
+              raise SystemExit("No se encontró el bloque android")
+
+          config = """
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = '17'
+              }
+          """
+
+          pos = match.end()
+          s = s[:pos] + "\n" + config + s[pos:]
+          p.write_text(s)
+          print("Compatibilidad Java/Kotlin configurada en 17")
+          PY
 
       - name: Compilar APK
         run: |
-          PROJECT_DIR=$(find project -type f \( -name settings.gradle -o -name settings.gradle.kts \) | head -n 1 | xargs dirname)
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "No se encontró el proyecto Android"
-            exit 1
-          fi
           cd "$PROJECT_DIR"
-          gradle assembleDebug
+          gradle --no-daemon assembleDebug
+
+      - name: Verificar APK
+        run: |
+          find "$PROJECT_DIR/app/build/outputs/apk/debug" \
+            -type f -name '*.apk' -print -quit | grep .
 
       - name: Guardar APK
         uses: actions/upload-artifact@v4
         with:
           name: EV-Loader-APK
           path: project/**/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
